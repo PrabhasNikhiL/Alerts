@@ -1,82 +1,220 @@
-"""Your strategies live here. Each strategy is a function that takes the list of
-CLOSED candles and returns signals: [(index, 'buy' or 'sell', 'note'), ...]
-Each candle is a dict: {t, o, h, l, c, v}  (t = open time in seconds)."""
+
+# ==========================================
+# MTF MACD 4H-1H STRATEGY
+# 15M ALERT ENGINE
+# ==========================================
+
+FAST_LENGTH = 12
+SLOW_LENGTH = 26
+SIGNAL_LENGTH = 9
 
 
-def sma(a, n):
-    out, s = [None] * len(a), 0.0
-    for i, x in enumerate(a):
-        s += x
-        if i >= n:
-            s -= a[i - n]
-        if i >= n - 1:
-            out[i] = s / n
-    return out
+def ema(values, length):
+    if len(values) < length:
+        return []
+
+    multiplier = 2 / (length + 1)
+    result = []
+
+    current = sum(values[:length]) / length
+    result.extend([None] * (length - 1))
+    result.append(current)
+
+    for value in values[length:]:
+        current = (value * multiplier) + (
+            current * (1 - multiplier)
+        )
+        result.append(current)
+
+    return result
 
 
-def ema(a, n):
-    out, k, p = [None] * len(a), 2 / (n + 1), None
-    for i, x in enumerate(a):
-        if i == n - 1:
-            p = sum(a[:n]) / n
-            out[i] = p
-        elif i >= n:
-            p = x * k + p * (1 - k)
-            out[i] = p
-    return out
+def macd(values):
+    fast = ema(values, FAST_LENGTH)
+    slow = ema(values, SLOW_LENGTH)
+
+    macd_line = []
+
+    for f, s in zip(fast, slow):
+        if f is None or s is None:
+            macd_line.append(None)
+        else:
+            macd_line.append(f - s)
+
+    valid_values = [
+        value if value is not None else 0.0
+        for value in macd_line
+    ]
+
+    signal_line = ema(valid_values, SIGNAL_LENGTH)
+
+    return macd_line, signal_line
 
 
-def rsi(a, n=14):
-    out = [None] * len(a)
-    if len(a) <= n:
-        return out
-    g = l = 0.0
-    for i in range(1, n + 1):
-        d = a[i] - a[i - 1]
-        g += max(d, 0)
-        l += max(-d, 0)
-    g, l = g / n, l / n
-    out[n] = 100 if l == 0 else 100 - 100 / (1 + g / l)
-    for i in range(n + 1, len(a)):
-        d = a[i] - a[i - 1]
-        g = (g * (n - 1) + max(d, 0)) / n
-        l = (l * (n - 1) + max(-d, 0)) / n
-        out[i] = 100 if l == 0 else 100 - 100 / (1 + g / l)
-    return out
+def crossover(previous_a, previous_b, current_a, current_b):
+    return (
+        previous_a is not None
+        and previous_b is not None
+        and current_a is not None
+        and current_b is not None
+        and previous_a <= previous_b
+        and current_a > current_b
+    )
 
 
-def crossover(a, b, i):
-    return i > 0 and None not in (a[i], b[i], a[i - 1], b[i - 1]) and a[i] > b[i] and a[i - 1] <= b[i - 1]
+def crossunder(previous_a, previous_b, current_a, current_b):
+    return (
+        previous_a is not None
+        and previous_b is not None
+        and current_a is not None
+        and current_b is not None
+        and previous_a >= previous_b
+        and current_a < current_b
+    )
 
 
-def crossunder(a, b, i):
-    return i > 0 and None not in (a[i], b[i], a[i - 1], b[i - 1]) and a[i] < b[i] and a[i - 1] >= b[i - 1]
+def check_signals(symbol, candles_4h, candles_1h, candles_15m):
 
+    if len(candles_4h) < 50:
+        return []
 
-def ema_cross(candles):
-    """Sample: EMA 9 / 21 cross with RSI filter."""
-    close = [c["c"] for c in candles]
-    fast, slow, r = ema(close, 9), ema(close, 21), rsi(close, 14)
-    sigs = []
-    for i in range(1, len(candles)):
-        if r[i] is None:
+    if len(candles_1h) < 50:
+        return []
+
+    if not candles_15m:
+        return []
+
+    close_4h = [c["close"] for c in candles_4h]
+    close_1h = [c["close"] for c in candles_1h]
+
+    macd_4h, signal_4h = macd(close_4h)
+    macd_1h, signal_1h = macd(close_1h)
+
+    # ======================================
+    # CALCULATE PERSISTENT 4H DIRECTION
+    # ======================================
+
+    direction = 0
+    direction_at_close = {}
+
+    for i in range(1, len(candles_4h)):
+
+        bullish = (
+            crossover(
+                macd_4h[i - 1],
+                signal_4h[i - 1],
+                macd_4h[i],
+                signal_4h[i]
+            )
+            and macd_4h[i] < 0
+        )
+
+        bearish = (
+            crossunder(
+                macd_4h[i - 1],
+                signal_4h[i - 1],
+                macd_4h[i],
+                signal_4h[i]
+            )
+            and macd_4h[i] > 0
+        )
+
+        if bullish:
+            direction = 1
+
+        if bearish:
+            direction = -1
+
+        direction_at_close[candles_4h[i]["close_time"]] = direction
+
+    # ======================================
+    # FIND LATEST 1H CONFIRMATION
+    # ======================================
+
+    found_signals = []
+
+    for i in range(1, len(candles_1h)):
+
+        candle_1h = candles_1h[i]
+        close_time = candle_1h["close_time"]
+
+        available_directions = [
+            close_time_4h
+            for close_time_4h in direction_at_close
+            if close_time_4h <= close_time
+        ]
+
+        if not available_directions:
             continue
-        if crossover(fast, slow, i) and r[i] < 70:
-            sigs.append((i, "buy", "EMA 9 crossed above 21"))
-        if crossunder(fast, slow, i) and r[i] > 30:
-            sigs.append((i, "sell", "EMA 9 crossed below 21"))
-    return sigs
 
+        latest_4h_close = max(available_directions)
+        direction = direction_at_close[latest_4h_close]
 
-# ---- What to watch: (symbol, timeframe, strategy function) ----
-WATCH = [
-    ("BTCUSDT", "15m", ema_cross),
-    ("ETHUSDT", "1h", ema_cross),
-    ("PAXGUSDT", "1h", ema_cross),  # PAXG = gold
-]
+        bullish_1h = (
+            crossover(
+                macd_1h[i - 1],
+                signal_1h[i - 1],
+                macd_1h[i],
+                signal_1h[i]
+            )
+            and macd_1h[i] < 0
+        )
 
-def test_alert(candles):
-    return [(len(candles) - 1, "buy", "Test alert, delete me")]
+        bearish_1h = (
+            crossunder(
+                macd_1h[i - 1],
+                signal_1h[i - 1],
+                macd_1h[i],
+                signal_1h[i]
+            )
+            and macd_1h[i] > 0
+        )
 
+        side = None
 
-WATCH.append(("BTCUSDT", "5m", test_alert))
+        if direction == 1 and bullish_1h:
+            side = "BUY"
+
+        elif direction == -1 and bearish_1h:
+            side = "SELL"
+
+        if side is None:
+            continue
+
+        # ==================================
+        # FIND NEXT CLOSED 15M CANDLE
+        # ==================================
+
+        next_15m = next(
+            (
+                candle for candle in candles_15m
+                if candle["time"] > close_time
+            ),
+            None
+        )
+
+        if next_15m is None:
+            continue
+
+        message = (
+            f"🟢 MTF MACD BUY OPPORTUNITY | {symbol} | "
+            "4H + 1H bullish MACD confirmation"
+            if side == "BUY"
+            else
+            f"🔴 MTF MACD SELL OPPORTUNITY | {symbol} | "
+            "4H + 1H bearish MACD confirmation"
+        )
+
+        found_signals.append({
+            "symbol": symbol,
+            "side": side,
+            "confirmation_time": close_time,
+            "alert_candle_time": next_15m["time"],
+            "message": message
+        })
+
+    # Return only the latest signal.
+    if not found_signals:
+        return []
+
+    return [found_signals[-1]]
