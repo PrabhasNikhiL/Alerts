@@ -31,6 +31,7 @@ def fetch_klines(symbol, tf, limit=500):
 
 def send_telegram(text):
     token, chat = os.environ.get("TELEGRAM_TOKEN"), os.environ.get("TELEGRAM_CHAT_ID")
+    token, chat = (token or "").strip(), (chat or "").strip()    
     if not token or not chat:
         print("[no telegram config]", text)
         return
