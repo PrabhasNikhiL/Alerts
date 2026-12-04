@@ -74,3 +74,9 @@ WATCH = [
     ("ETHUSDT", "1h", ema_cross),
     ("PAXGUSDT", "1h", ema_cross),  # PAXG = gold
 ]
+
+def test_alert(candles):
+    return [(len(candles) - 1, "buy", "Test alert, delete me")]
+
+
+WATCH.append(("BTCUSDT", "5m", test_alert))
