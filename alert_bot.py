@@ -274,4 +274,7 @@ def run_bot():
 
 
 if __name__ == "__main__":
-    run_bot()
+    if os.environ.get("TEST_TELEGRAM") == "true":
+        send_telegram("✅ Telegram connection test successful!")
+    else:
+        run_bot()
