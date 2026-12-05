@@ -1,80 +1,111 @@
 
-# ==========================================
-# MTF MACD 4H-1H STRATEGY
-# 15M ALERT ENGINE
-# ==========================================
-
 FAST_LENGTH = 12
 SLOW_LENGTH = 26
 SIGNAL_LENGTH = 9
 
 
 def ema(values, length):
+    """Calculate EMA using the SMA of the first period as its seed."""
     if len(values) < length:
-        return []
+        return [None] * len(values)
 
-    multiplier = 2 / (length + 1)
-    result = []
-
+    result = [None] * len(values)
     current = sum(values[:length]) / length
-    result.extend([None] * (length - 1))
-    result.append(current)
+    result[length - 1] = current
 
-    for value in values[length:]:
-        current = (value * multiplier) + (
-            current * (1 - multiplier)
-        )
-        result.append(current)
+    multiplier = 2.0 / (length + 1)
+
+    for i in range(length, len(values)):
+        current = values[i] * multiplier + current * (1 - multiplier)
+        result[i] = current
 
     return result
 
 
 def macd(values):
+    """Calculate MACD line and signal line."""
     fast = ema(values, FAST_LENGTH)
     slow = ema(values, SLOW_LENGTH)
 
-    macd_line = []
-
-    for f, s in zip(fast, slow):
-        if f is None or s is None:
-            macd_line.append(None)
-        else:
-            macd_line.append(f - s)
-
-    valid_values = [
-        value if value is not None else 0.0
-        for value in macd_line
+    macd_line = [
+        None if f is None or s is None else f - s
+        for f, s in zip(fast, slow)
     ]
 
-    signal_line = ema(valid_values, SIGNAL_LENGTH)
+    valid_macd = [
+        value for value in macd_line if value is not None
+    ]
+
+    valid_signal = ema(valid_macd, SIGNAL_LENGTH)
+
+    signal_line = [None] * len(values)
+    valid_index = 0
+
+    for i, value in enumerate(macd_line):
+        if value is not None:
+            signal_line[i] = valid_signal[valid_index]
+            valid_index += 1
 
     return macd_line, signal_line
 
 
 def crossover(previous_a, previous_b, current_a, current_b):
-    return (
-        previous_a is not None
-        and previous_b is not None
-        and current_a is not None
-        and current_b is not None
-        and previous_a <= previous_b
-        and current_a > current_b
-    )
+    if None in (previous_a, previous_b, current_a, current_b):
+        return False
+
+    return previous_a <= previous_b and current_a > current_b
 
 
 def crossunder(previous_a, previous_b, current_a, current_b):
-    return (
-        previous_a is not None
-        and previous_b is not None
-        and current_a is not None
-        and current_b is not None
-        and previous_a >= previous_b
-        and current_a < current_b
-    )
+    if None in (previous_a, previous_b, current_a, current_b):
+        return False
+
+    return previous_a >= previous_b and current_a < current_b
+
+
+def calculate_direction(candles):
+    closes = [candle["close"] for candle in candles]
+    macd_line, signal_line = macd(closes)
+
+    directions = []
+    direction = 0
+
+    for i in range(len(candles)):
+        if i > 0:
+            bullish = (
+                crossover(
+                    macd_line[i - 1],
+                    signal_line[i - 1],
+                    macd_line[i],
+                    signal_line[i],
+                )
+                and macd_line[i] is not None
+                and macd_line[i] < 0
+            )
+
+            bearish = (
+                crossunder(
+                    macd_line[i - 1],
+                    signal_line[i - 1],
+                    macd_line[i],
+                    signal_line[i],
+                )
+                and macd_line[i] is not None
+                and macd_line[i] > 0
+            )
+
+            if bullish:
+                direction = 1
+
+            if bearish:
+                direction = -1
+
+        directions.append(direction)
+
+    return directions
 
 
 def check_signals(symbol, candles_4h, candles_1h, candles_15m):
-
     if len(candles_4h) < 50:
         return []
 
@@ -84,79 +115,36 @@ def check_signals(symbol, candles_4h, candles_1h, candles_15m):
     if not candles_15m:
         return []
 
-    close_4h = [c["close"] for c in candles_4h]
-    close_1h = [c["close"] for c in candles_1h]
+    direction_4h = calculate_direction(candles_4h)
 
-    macd_4h, signal_4h = macd(close_4h)
-    macd_1h, signal_1h = macd(close_1h)
+    closes_1h = [candle["close"] for candle in candles_1h]
+    macd_1h, signal_1h = macd(closes_1h)
 
-    # ======================================
-    # CALCULATE PERSISTENT 4H DIRECTION
-    # ======================================
-
-    direction = 0
-    direction_at_close = {}
-
-    for i in range(1, len(candles_4h)):
-
-        bullish = (
-            crossover(
-                macd_4h[i - 1],
-                signal_4h[i - 1],
-                macd_4h[i],
-                signal_4h[i]
-            )
-            and macd_4h[i] < 0
-        )
-
-        bearish = (
-            crossunder(
-                macd_4h[i - 1],
-                signal_4h[i - 1],
-                macd_4h[i],
-                signal_4h[i]
-            )
-            and macd_4h[i] > 0
-        )
-
-        if bullish:
-            direction = 1
-
-        if bearish:
-            direction = -1
-
-        direction_at_close[candles_4h[i]["close_time"]] = direction
-
-    # ======================================
-    # FIND LATEST 1H CONFIRMATION
-    # ======================================
-
-    found_signals = []
+    signals = []
 
     for i in range(1, len(candles_1h)):
+        current_1h = candles_1h[i]
+        previous_1h = candles_1h[i - 1]
 
-        candle_1h = candles_1h[i]
-        close_time = candle_1h["close_time"]
+        confirmation_time = current_1h["close_time"]
 
-        available_directions = [
-            close_time_4h
-            for close_time_4h in direction_at_close
-            if close_time_4h <= close_time
-        ]
+        # Find the latest confirmed 4H direction at this 1H close.
+        direction = 0
 
-        if not available_directions:
-            continue
-
-        latest_4h_close = max(available_directions)
-        direction = direction_at_close[latest_4h_close]
+        for j, candle_4h in enumerate(candles_4h):
+            if candle_4h["close_time"] <= confirmation_time:
+                direction = direction_4h[j]
+            else:
+                break
 
         bullish_1h = (
             crossover(
                 macd_1h[i - 1],
                 signal_1h[i - 1],
                 macd_1h[i],
-                signal_1h[i]
+                signal_1h[i],
             )
+            and macd_1h[i] is not None
             and macd_1h[i] < 0
         )
 
@@ -165,8 +153,9 @@ def check_signals(symbol, candles_4h, candles_1h, candles_15m):
                 macd_1h[i - 1],
                 signal_1h[i - 1],
                 macd_1h[i],
-                signal_1h[i]
+                signal_1h[i],
             )
+            and macd_1h[i] is not None
             and macd_1h[i] > 0
         )
 
@@ -181,40 +170,33 @@ def check_signals(symbol, candles_4h, candles_1h, candles_15m):
         if side is None:
             continue
 
-        # ==================================
-        # FIND NEXT CLOSED 15M CANDLE
-        # ==================================
-
+        # Alert on the first 15M candle after the 1H close.
         next_15m = next(
             (
                 candle for candle in candles_15m
-                if candle["time"] > close_time
+                if candle["time"] >= confirmation_time
             ),
-            None
+            None,
         )
 
         if next_15m is None:
             continue
 
+        alert_time = next_15m["close_time"]
+
         message = (
-            f"🟢 MTF MACD BUY OPPORTUNITY | {symbol} | "
-            "4H + 1H bullish MACD confirmation"
-            if side == "BUY"
-            else
-            f"🔴 MTF MACD SELL OPPORTUNITY | {symbol} | "
-            "4H + 1H bearish MACD confirmation"
+            f"{'🟢' if side == 'BUY' else '🔴'} "
+            f"MTF MACD {side} OPPORTUNITY | {symbol} | "
+            f"4H + 1H {'bullish' if side == 'BUY' else 'bearish'} "
+            f"MACD confirmation"
         )
 
-        found_signals.append({
+        signals.append({
             "symbol": symbol,
             "side": side,
-            "confirmation_time": close_time,
-            "alert_candle_time": next_15m["time"],
-            "message": message
+            "confirmation_time": confirmation_time,
+            "alert_time": alert_time,
+            "message": message,
         })
 
-    # Return only the latest signal.
-    if not found_signals:
-        return []
-
-    return [found_signals[-1]]
+    return signals
