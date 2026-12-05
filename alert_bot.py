@@ -4,31 +4,41 @@ import os
 import subprocess
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+import time
 
 from strategies import check_signals
 
 
-SYMBOLS = ["ETHUSDT"]
+SYMBOL = "ETHUSDT"
+PAIR = "B-ETH_USDT"
+
 STATE_FILE = "state.json"
-BINANCE_URL = "https://api.binance.com/api/v3/klines"
+
+COINDCX_URL = (
+    "https://public.coindcx.com/market_data/candlesticks"
+)
 
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 
 def current_time_ms():
-    return int(datetime.now(timezone.utc).timestamp() * 1000)
+    return int(time.time() * 1000)
 
 
-def fetch_candles(symbol, interval, limit=300):
+def fetch_candles(resolution, days):
+    now_seconds = int(time.time())
+
     params = urllib.parse.urlencode({
-        "symbol": symbol,
-        "interval": interval,
-        "limit": limit,
+        "pair": PAIR,
+        "from": now_seconds - days * 86400,
+        "to": now_seconds,
+        "resolution": resolution,
+        "pcode": "f",
     })
 
-    url = f"{BINANCE_URL}?{params}"
+    url = f"{COINDCX_URL}?{params}"
+
     request = urllib.request.Request(
         url,
         headers={"User-Agent": "PersonalTradingBot"},
@@ -37,26 +47,96 @@ def fetch_candles(symbol, interval, limit=300):
     with urllib.request.urlopen(request, timeout=30) as response:
         data = json.loads(response.read().decode("utf-8"))
 
+    if isinstance(data, dict):
+        if data.get("s") != "ok":
+            raise RuntimeError("CoinDCX candle API returned an error.")
+        data = data.get("data", [])
+
     now = current_time_ms()
     candles = []
 
     for item in data:
-        close_time = int(item[6])
+        candle_time = int(item["time"])
+
+        if candle_time < 1000000000000:
+            candle_time *= 1000
+
+        duration = int(resolution) * 60000
+
+        close_time = candle_time + duration - 1
 
         if close_time >= now:
             continue
 
         candles.append({
-            "time": int(item[0]),
-            "open": float(item[1]),
-            "high": float(item[2]),
-            "low": float(item[3]),
-            "close": float(item[4]),
-            "volume": float(item[5]),
+            "time": candle_time,
+            "open": float(item["open"]),
+            "high": float(item["high"]),
+            "low": float(item["low"]),
+            "close": float(item["close"]),
+            "volume": float(item["volume"]),
             "close_time": close_time,
         })
 
-    return candles
+    candles.sort(key=lambda candle: candle["time"])
+
+    unique = {}
+
+    for candle in candles:
+        unique[candle["time"]] = candle
+
+    return list(unique.values())
+
+
+def aggregate_candles(candles, period_minutes, source_minutes):
+    period_ms = period_minutes * 60000
+    source_ms = source_minutes * 60000
+
+    groups = {}
+
+    for candle in candles:
+        bucket = (
+            candle["time"] // period_ms
+        ) * period_ms
+
+        groups.setdefault(bucket, []).append(candle)
+
+    result = []
+
+    expected_count = period_minutes // source_minutes
+
+    for bucket in sorted(groups):
+        group = sorted(
+            groups[bucket],
+            key=lambda candle: candle["time"],
+        )
+
+        if len(group) != expected_count:
+            continue
+
+        expected_times = [
+            bucket + i * source_ms
+            for i in range(expected_count)
+        ]
+
+        actual_times = [
+            candle["time"] for candle in group
+        ]
+
+        if actual_times != expected_times:
+            continue
+
+        result.append({
+            "time": bucket,
+            "open": group[0]["open"],
+            "high": max(c["high"] for c in group),
+            "low": min(c["low"] for c in group),
+            "close": group[-1]["close"],
+            "volume": sum(c["volume"] for c in group),
+            "close_time": bucket + period_ms - 1,
+        })
+
+    return result
 
 
 def load_state():
@@ -109,10 +189,12 @@ def commit_state():
         ["git", "config", "user.name", "Trading Alert Bot"],
         check=True,
     )
+
     subprocess.run(
         ["git", "config", "user.email", "actions@github.com"],
         check=True,
     )
+
     subprocess.run(["git", "add", STATE_FILE], check=True)
 
     result = subprocess.run(["git", "diff", "--cached", "--quiet"])
@@ -122,54 +204,73 @@ def commit_state():
             ["git", "commit", "-m", "Update alert memory"],
             check=True,
         )
+
         subprocess.run(["git", "push"], check=True)
 
 
 def run_bot():
     now = current_time_ms()
+
+    print("Connecting to CoinDCX Futures...")
+    print(f"Market: {SYMBOL}")
+
+    candles_1h = fetch_candles("60", 30)
+    candles_5m = fetch_candles("5", 3)
+
+    candles_4h = aggregate_candles(
+        candles_1h, 240, 60
+    )
+
+    candles_15m = aggregate_candles(
+        candles_5m, 15, 5
+    )
+
+    print(f"1H candles: {len(candles_1h)}")
+    print(f"4H candles: {len(candles_4h)}")
+    print(f"15M candles: {len(candles_15m)}")
+
+    if len(candles_4h) < 50 or len(candles_1h) < 50:
+        raise RuntimeError("Not enough candle history.")
+
     state = load_state()
     sent = set(state.get("sent_signals", []))
 
-    for symbol in SYMBOLS:
-        print(f"Checking {symbol}...")
+    signals = check_signals(
+        SYMBOL,
+        candles_4h,
+        candles_1h,
+        candles_15m,
+    )
 
-        candles_4h = fetch_candles(symbol, "4h")
-        candles_1h = fetch_candles(symbol, "1h")
-        candles_15m = fetch_candles(symbol, "15m")
+    print(f"Signals found: {len(signals)}")
 
-        signals = check_signals(
-            symbol,
-            candles_4h,
-            candles_1h,
-            candles_15m,
+    for signal in signals:
+
+        if signal["alert_time"] > now:
+            continue
+
+        if now - signal["alert_time"] > 20 * 60 * 1000:
+            continue
+
+        signal_id = (
+            f"{signal['symbol']}_"
+            f"{signal['side']}_"
+            f"{signal['confirmation_time']}"
         )
 
-        for signal in signals:
-            # Only consider the most recent eligible 15M candle.
-            if signal["alert_time"] > now:
-                continue
+        if signal_id in sent:
+            continue
 
-            # Do not send alerts that are more than 20 minutes old.
-            if now - signal["alert_time"] > 20 * 60 * 1000:
-                continue
+        send_telegram(signal["message"])
 
-            signal_id = (
-                f"{signal['symbol']}_"
-                f"{signal['side']}_"
-                f"{signal['confirmation_time']}"
-            )
+        sent.add(signal_id)
 
-            if signal_id in sent:
-                continue
+        state["sent_signals"] = sorted(sent)
 
-            send_telegram(signal["message"])
+        save_state(state)
+        commit_state()
 
-            sent.add(signal_id)
-            state["sent_signals"] = sorted(sent)
-            save_state(state)
-            commit_state()
-
-        print(f"Finished checking {symbol}.")
+    print("CoinDCX alert check completed.")
 
 
 if __name__ == "__main__":
