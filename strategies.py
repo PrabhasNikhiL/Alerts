@@ -163,10 +163,13 @@ def check_signals(symbol, candles_4h, candles_1h, candles_15m):
         if side is None:
             continue
 
+        # Binance candle timestamps are in milliseconds.
+        # The next 15-minute candle opens one millisecond
+        # after the previous candle's close timestamp.
         next_15m = next(
             (
                 candle for candle in candles_15m
-                if candle["time"] == confirmation_time
+                if candle["time"] == confirmation_time + 1
             ),
             None,
         )
@@ -176,18 +179,20 @@ def check_signals(symbol, candles_4h, candles_1h, candles_15m):
 
         alert_time = next_15m["close_time"]
 
+        message = (
+            f"{'🟢' if side == 'BUY' else '🔴'} "
+            f"MTF MACD {side} OPPORTUNITY | {symbol} | "
+            f"4H + 1H "
+            f"{'bullish' if side == 'BUY' else 'bearish'} "
+            f"MACD confirmation"
+        )
+
         signals.append({
             "symbol": symbol,
             "side": side,
             "confirmation_time": confirmation_time,
             "alert_time": alert_time,
-            "message": (
-                f"{'🟢' if side == 'BUY' else '🔴'} "
-                f"MTF MACD {side} OPPORTUNITY | {symbol} | "
-                f"4H + 1H "
-                f"{'bullish' if side == 'BUY' else 'bearish'} "
-                f"MACD confirmation"
-            ),
+            "message": message,
         })
 
     return signals
