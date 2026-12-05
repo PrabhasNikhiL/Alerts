@@ -1,16 +1,18 @@
-
 import json
 import os
+import subprocess
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+
+from strategies import check_signals
 
 # ==========================================
 # CONFIGURATION
 # ==========================================
 
 SYMBOLS = ["ETHUSDT"]
-INTERVALS = ["4h", "1h", "15m"]
+STATE_FILE = "state.json"
 
 BINANCE_URL = "https://api.binance.com/api/v3/klines"
 
@@ -19,7 +21,7 @@ TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 
 
 # ==========================================
-# BINANCE CANDLE DATA
+# BINANCE DATA
 # ==========================================
 
 def fetch_candles(symbol, interval, limit=300):
@@ -37,7 +39,7 @@ def fetch_candles(symbol, interval, limit=300):
         headers={"User-Agent": "PersonalTradingBot"}
     )
 
-    with urllib.request.urlopen(request, timeout=20) as response:
+    with urllib.request.urlopen(request, timeout=30) as response:
         data = json.loads(response.read().decode("utf-8"))
 
     now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -62,7 +64,26 @@ def fetch_candles(symbol, interval, limit=300):
 
 
 # ==========================================
-# TELEGRAM NOTIFICATION
+# LOAD ALERT MEMORY
+# ==========================================
+
+def load_state():
+
+    if not os.path.exists(STATE_FILE):
+        return {"sent_signals": []}
+
+    with open(STATE_FILE, "r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def save_state(state):
+
+    with open(STATE_FILE, "w", encoding="utf-8") as file:
+        json.dump(state, file, indent=2)
+
+
+# ==========================================
+# TELEGRAM
 # ==========================================
 
 def send_telegram(message):
@@ -89,22 +110,62 @@ def send_telegram(message):
         method="POST"
     )
 
-    with urllib.request.urlopen(request, timeout=20) as response:
+    with urllib.request.urlopen(request, timeout=30) as response:
         result = json.loads(response.read().decode("utf-8"))
 
     if not result.get("ok"):
         raise RuntimeError("Telegram rejected the message.")
 
-    print("Telegram notification sent successfully.")
+    print("Telegram message sent successfully.")
 
 
 # ==========================================
-# STRATEGY ENGINE
+# SAVE STATE TO GITHUB
+# ==========================================
+
+def commit_state():
+
+    subprocess.run(
+        ["git", "config", "user.name", "Trading Alert Bot"],
+        check=True
+    )
+
+    subprocess.run(
+        ["git", "config", "user.email", "actions@github.com"],
+        check=True
+    )
+
+    subprocess.run(
+        ["git", "add", STATE_FILE],
+        check=True
+    )
+
+    result = subprocess.run(
+        ["git", "diff", "--cached", "--quiet"]
+    )
+
+    if result.returncode == 1:
+        subprocess.run(
+            ["git", "commit", "-m", "Update alert memory"],
+            check=True
+        )
+
+        subprocess.run(
+            ["git", "push"],
+            check=True
+        )
+
+        print("Alert memory saved to GitHub.")
+
+
+# ==========================================
+# MAIN BOT
 # ==========================================
 
 def run_bot():
 
-    from strategies import check_signals
+    state = load_state()
+    sent = set(state.get("sent_signals", []))
 
     for symbol in SYMBOLS:
 
@@ -115,9 +176,9 @@ def run_bot():
         candles_15m = fetch_candles(symbol, "15m")
 
         print(
-            f"4H: {len(candles_4h)}, "
-            f"1H: {len(candles_1h)}, "
-            f"15M: {len(candles_15m)}"
+            f"4H candles: {len(candles_4h)} | "
+            f"1H candles: {len(candles_1h)} | "
+            f"15M candles: {len(candles_15m)}"
         )
 
         signals = check_signals(
@@ -128,12 +189,27 @@ def run_bot():
         )
 
         for signal in signals:
+
+            signal_id = (
+                f"{signal['symbol']}_"
+                f"{signal['side']}_"
+                f"{signal['confirmation_time']}"
+            )
+
+            if signal_id in sent:
+                print("Already sent. Skipping duplicate.")
+                continue
+
             send_telegram(signal["message"])
 
+            sent.add(signal_id)
+            state["sent_signals"] = sorted(sent)
 
-# ==========================================
-# START
-# ==========================================
+            save_state(state)
+            commit_state()
+
+    print("Bot finished successfully.")
+
 
 if __name__ == "__main__":
     run_bot()
