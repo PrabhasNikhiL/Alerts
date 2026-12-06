@@ -1,8 +1,18 @@
 
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+
 FAST_LENGTH = 12
 SLOW_LENGTH = 26
 SIGNAL_LENGTH = 9
 
+IST = ZoneInfo("Asia/Kolkata")
+
+
+# ==========================================
+# PART 1: MACD STRATEGY
+# ==========================================
 
 def ema(values, length):
     result = [None] * len(values)
@@ -163,9 +173,6 @@ def check_signals(symbol, candles_4h, candles_1h, candles_15m):
         if side is None:
             continue
 
-        # Binance candle timestamps are in milliseconds.
-        # The next 15-minute candle opens one millisecond
-        # after the previous candle's close timestamp.
         next_15m = next(
             (
                 candle for candle in candles_15m
@@ -190,9 +197,222 @@ def check_signals(symbol, candles_4h, candles_1h, candles_15m):
         signals.append({
             "symbol": symbol,
             "side": side,
+            "strategy": "MACD",
             "confirmation_time": confirmation_time,
             "alert_time": alert_time,
             "message": message,
         })
+
+    return signals
+
+
+# ==========================================
+# PART 2: CRYPTO ORB STRATEGY v3.0
+# TIMEFRAME: 15 MINUTES
+# TIMEZONE: ASIA/KOLKATA
+# ==========================================
+
+def check_orb_signals(symbol, candles_15m):
+
+    if not candles_15m:
+        return []
+
+    signals = []
+
+    orb_high = None
+    orb_low = None
+    range_ready = False
+
+    breakout_high = None
+    breakout_low = None
+    breakout_direction = 0
+    breakout_bar = None
+
+    buy_used_today = False
+    sell_used_today = False
+
+    for i, candle in enumerate(candles_15m):
+
+        local_time = datetime.fromtimestamp(
+            candle["time"] / 1000,
+            IST,
+        )
+
+        hour = local_time.hour
+        minute = local_time.minute
+
+        # ======================================
+        # DAILY OPENING RANGE RESET
+        # ======================================
+
+        range_start = hour == 5 and minute == 30
+        range_end = hour == 9 and minute == 30
+
+        in_range = (
+            (hour > 5 or (hour == 5 and minute >= 30))
+            and
+            (hour < 9 or (hour == 9 and minute < 30))
+        )
+
+        if range_start:
+            orb_high = candle["high"]
+            orb_low = candle["low"]
+            range_ready = False
+
+            breakout_high = None
+            breakout_low = None
+            breakout_direction = 0
+            breakout_bar = None
+
+            buy_used_today = False
+            sell_used_today = False
+
+        elif in_range:
+            if orb_high is None:
+                orb_high = candle["high"]
+                orb_low = candle["low"]
+            else:
+                orb_high = max(orb_high, candle["high"])
+                orb_low = min(orb_low, candle["low"])
+
+        if range_end:
+            range_ready = (
+                orb_high is not None
+                and orb_low is not None
+            )
+
+        # ======================================
+        # TRADING WINDOW
+        # 9:30 AM TO 11:45 PM IST
+        # ======================================
+
+        trading_window = (
+            range_ready
+            and orb_high is not None
+            and orb_low is not None
+            and not in_range
+            and (
+                (hour > 9 or (hour == 9 and minute >= 30))
+                and
+                (hour < 23 or (hour == 23 and minute < 45))
+            )
+        )
+
+        candle_body = abs(
+            candle["close"] - candle["open"]
+        )
+
+        # ======================================
+        # BREAKOUT CONDITIONS
+        # ======================================
+
+        buy_breakout = (
+            trading_window
+            and candle["close"] > candle["open"]
+            and candle["close"] > orb_high
+            and (
+                candle["close"] - orb_high
+                >= candle_body * 0.50
+            )
+        )
+
+        sell_breakout = (
+            trading_window
+            and candle["close"] < candle["open"]
+            and candle["close"] < orb_low
+            and (
+                orb_low - candle["close"]
+                >= candle_body * 0.50
+            )
+        )
+
+        # ======================================
+        # NEXT-CANDLE CONFIRMATION
+        # ======================================
+
+        buy_confirmed = (
+            breakout_direction == 1
+            and breakout_bar is not None
+            and i == breakout_bar + 1
+            and candle["high"] > breakout_high
+            and candle["close"] > breakout_high
+        )
+
+        sell_confirmed = (
+            breakout_direction == -1
+            and breakout_bar is not None
+            and i == breakout_bar + 1
+            and candle["low"] < breakout_low
+            and candle["close"] < breakout_low
+        )
+
+        # ======================================
+        # DAILY SIGNAL LIMITS
+        # ======================================
+
+        if buy_confirmed and not buy_used_today:
+
+            buy_used_today = True
+
+            message = (
+                f"🟢 ORB BUY CONFIRMED | {symbol} | "
+                f"Close: {candle['close']}"
+            )
+
+            signals.append({
+                "symbol": symbol,
+                "side": "BUY",
+                "strategy": "ORB",
+                "confirmation_time": candle["close_time"],
+                "alert_time": candle["close_time"],
+                "message": message,
+            })
+
+        if sell_confirmed and not sell_used_today:
+
+            sell_used_today = True
+
+            message = (
+                f"🔴 ORB SELL CONFIRMED | {symbol} | "
+                f"Close: {candle['close']}"
+            )
+
+            signals.append({
+                "symbol": symbol,
+                "side": "SELL",
+                "strategy": "ORB",
+                "confirmation_time": candle["close_time"],
+                "alert_time": candle["close_time"],
+                "message": message,
+            })
+
+        # ======================================
+        # EXPIRE PREVIOUS BREAKOUT SETUP
+        # ======================================
+
+        if (
+            breakout_bar is not None
+            and i >= breakout_bar + 1
+        ):
+            breakout_high = None
+            breakout_low = None
+            breakout_direction = 0
+            breakout_bar = None
+
+        # ======================================
+        # STORE NEW BREAKOUT
+        # ======================================
+
+        if buy_breakout:
+            breakout_high = candle["high"]
+            breakout_low = candle["low"]
+            breakout_direction = 1
+            breakout_bar = i
+
+        elif sell_breakout:
+            breakout_high = candle["high"]
+            breakout_low = candle["low"]
+            breakout_direction = -1
+            breakout_bar = i
 
     return signals
