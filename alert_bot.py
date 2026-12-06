@@ -6,7 +6,7 @@ import urllib.parse
 import urllib.request
 import time
 
-from strategies import check_signals
+from strategies import check_signals, check_orb_signals
 
 
 SYMBOL = "ETHUSDT"
@@ -62,7 +62,6 @@ def fetch_candles(resolution, days):
             candle_time *= 1000
 
         duration = int(resolution) * 60000
-
         close_time = candle_time + duration - 1
 
         if close_time >= now:
@@ -235,17 +234,24 @@ def run_bot():
     state = load_state()
     sent = set(state.get("sent_signals", []))
 
-    signals = check_signals(
+    macd_signals = check_signals(
         SYMBOL,
         candles_4h,
         candles_1h,
         candles_15m,
     )
 
-    print(f"Signals found: {len(signals)}")
+    orb_signals = check_orb_signals(
+        SYMBOL,
+        candles_15m,
+    )
+
+    signals = macd_signals + orb_signals
+
+    print(f"MACD signals found: {len(macd_signals)}")
+    print(f"ORB signals found: {len(orb_signals)}")
 
     for signal in signals:
-
         if signal["alert_time"] > now:
             continue
 
@@ -253,6 +259,7 @@ def run_bot():
             continue
 
         signal_id = (
+            f"{signal['strategy']}_"
             f"{signal['symbol']}_"
             f"{signal['side']}_"
             f"{signal['confirmation_time']}"
