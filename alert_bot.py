@@ -250,7 +250,9 @@ def run_bot():
 
     print(f"MACD signals found: {len(macd_signals)}")
     print(f"ORB signals found: {len(orb_signals)}")
-
+    for s in macd_signals[-5:]:
+        ts = time.gmtime(s["alert_time"] / 1000 + 19800)
+        print("MACD", s["side"], "alert time IST:", time.strftime("%Y-%m-%d %H:%M", ts))
     for signal in signals:
         if signal["alert_time"] > now:
             continue
