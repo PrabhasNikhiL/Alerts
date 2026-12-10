@@ -416,3 +416,116 @@ def check_orb_signals(symbol, candles_15m):
             breakout_bar = i
 
     return signals
+# ==========================================
+# PART 3: MTF MACD "LIVE" (matches Pine lookahead_on)
+# Reads the still-forming 1H and 4H candle
+# at every closed 15M candle.
+# ==========================================
+
+def check_signals_live(symbol, candles_4h, candles_1h, candles_15m):
+    from bisect import bisect_left
+
+    if len(candles_4h) < 50 or len(candles_1h) < 50:
+        return []
+
+    if len(candles_15m) < 2:
+        return []
+
+    closes_1h = [c["close"] for c in candles_1h]
+    times_1h = [c["time"] for c in candles_1h]
+    closes_4h = [c["close"] for c in candles_4h]
+    times_4h = [c["time"] for c in candles_4h]
+
+    directions_4h = calculate_direction(candles_4h)
+
+    def forming(closes, times, period_ms, candle_time, price):
+        bucket = (candle_time // period_ms) * period_ms
+        count = bisect_left(times, bucket)
+        values = closes[:count] + [price]
+        macd_line, signal_line = macd(values)
+        return macd_line[-1], signal_line[-1]
+
+    first_time = candles_15m[0]["time"]
+    direction = 0
+
+    for j, candle_4h in enumerate(candles_4h):
+        if candle_4h["close_time"] < first_time:
+            direction = directions_4h[j]
+        else:
+            break
+
+    signals = []
+    prev = None
+
+    for candle in candles_15m:
+        price = candle["close"]
+
+        m1, s1 = forming(
+            closes_1h, times_1h, 3600000,
+            candle["time"], price,
+        )
+        m4, s4 = forming(
+            closes_4h, times_4h, 14400000,
+            candle["time"], price,
+        )
+
+        if prev is not None:
+            pm1, ps1, pm4, ps4 = prev
+
+            bullish_4h = (
+                crossover(pm4, ps4, m4, s4)
+                and m4 is not None
+                and m4 < 0
+            )
+
+            bearish_4h = (
+                crossunder(pm4, ps4, m4, s4)
+                and m4 is not None
+                and m4 > 0
+            )
+
+            if bullish_4h:
+                direction = 1
+            elif bearish_4h:
+                direction = -1
+
+            bullish_1h = (
+                crossover(pm1, ps1, m1, s1)
+                and m1 is not None
+                and m1 < 0
+            )
+
+            bearish_1h = (
+                crossunder(pm1, ps1, m1, s1)
+                and m1 is not None
+                and m1 > 0
+            )
+
+            side = None
+
+            if direction == 1 and bullish_1h:
+                side = "BUY"
+            elif direction == -1 and bearish_1h:
+                side = "SELL"
+
+            if side is not None:
+                message = (
+                    f"{'🟢' if side == 'BUY' else '🔴'} "
+                    f"MTF MACD {side} OPPORTUNITY (LIVE) | "
+                    f"{symbol} | 4H + 1H "
+                    f"{'bullish' if side == 'BUY' else 'bearish'} "
+                    f"MACD confirmation"
+                )
+
+                signals.append({
+                    "symbol": symbol,
+                    "side": side,
+                    "strategy": "MACD_LIVE",
+                    "confirmation_time": candle["close_time"],
+                    "alert_time": candle["close_time"],
+                    "message": message,
+                })
+
+        prev = (m1, s1, m4, s4)
+
+    return signals
