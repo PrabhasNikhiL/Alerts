@@ -6,7 +6,7 @@ import urllib.parse
 import urllib.request
 import time
 
-from strategies import check_signals, check_orb_signals
+from strategies import check_signals, check_orb_signals, check_signals_live
 
 
 SYMBOL = "ETHUSDT"
@@ -246,7 +246,7 @@ def run_bot():
         candles_15m,
     )
 
-    signals = macd_signals + orb_signals
+    signals = macd_signals + orb_signals + check_signals_live(SYMBOL, candles_4h, candles_1h, candles_15m)
 
     print(f"MACD signals found: {len(macd_signals)}")
     print(f"ORB signals found: {len(orb_signals)}")
