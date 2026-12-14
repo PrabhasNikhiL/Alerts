@@ -253,6 +253,11 @@ def run_bot():
     for s in macd_signals[-5:]:
         ts = time.gmtime(s["alert_time"] / 1000 + 19800)
         print("MACD", s["side"], "alert time IST:", time.strftime("%Y-%m-%d %H:%M", ts))
+    live_only = [s for s in signals if s["strategy"] == "MACD_LIVE"]
+    print("LIVE signals found:", len(live_only))
+    for s in live_only[-6:]:
+        ts = time.gmtime(s["alert_time"] / 1000 + 19800)
+        print("LIVE", s["side"], "alert time IST:", time.strftime("%Y-%m-%d %H:%M", ts))
     for signal in signals:
         if signal["alert_time"] > now:
             continue
